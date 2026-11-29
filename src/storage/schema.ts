@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL
 -- 每個會話的 AI 設定。沒有資料列 = 全部關閉（安全預設）。只有白名單會話能生效。
 CREATE TABLE IF NOT EXISTS chat_ai (
   chat_id          TEXT PRIMARY KEY REFERENCES chat(id),
+  ai_block_epoch   INTEGER NOT NULL DEFAULT 0,     -- 防止解除封鎖後恢復封鎖前的請求
+  ai_blocked       INTEGER NOT NULL DEFAULT 0,     -- 使用者明示停止 AI 代聊，優先於白名單
   ai_allowed       INTEGER NOT NULL DEFAULT 0,     -- AI 代聊白名單（與 MCP 白名單分開；兩者都要勾）
   mode             TEXT    NOT NULL DEFAULT 'off', -- off | suggest（僅建議回覆）| auto（AI 代聊）
   style_lieflat    INTEGER NOT NULL DEFAULT 1,     -- 去 AI 味檢查 / 改寫（預設開）

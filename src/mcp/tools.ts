@@ -187,8 +187,8 @@ export async function callTool(ctx: ToolContext, name: string, args: Record<stri
 					member_count: c.member_count,
 					last_message_at: c.last_message_at ? new Date(c.last_message_at).toISOString() : null,
 					// 這個會話能不能經 MCP 代聊（send_message）
-					can_send: !!ai && ai.ai_allowed && ai.mode !== "off" && !!ctx.ai?.policy.aiEnabled && !ctx.ai?.policy.killSwitch,
-					send_mode: ai ? (ai.mode === "auto" && !ai.confirm_send ? "direct" : ai.mode === "off" ? "off" : "needs_confirmation") : "off",
+					can_send: !!ai && ai.ai_allowed && !ai.ai_blocked && ai.mode !== "off" && !!ctx.ai?.policy.aiEnabled && !ctx.ai?.policy.killSwitch,
+					send_mode: ai?.ai_blocked ? "off" : ai ? (ai.mode === "auto" && !ai.confirm_send ? "direct" : ai.mode === "off" ? "off" : "needs_confirmation") : "off",
 				};
 			});
 
@@ -294,7 +294,7 @@ export async function callTool(ctx: ToolContext, name: string, args: Record<stri
 				mcp_can_promote: store.getSetting("mcp_allow_promote") === "on",
 				mcp_can_approve: store.getSetting("mcp_allow_approve") === "on",
 				kill_switch: ai.policy.killSwitch,
-				chats: chats.map((c) => ({ chat_id: c.id, name: c.name, ai: ai.policy.trust(c.id, "ai").toUpperCase(), scam: ai.policy.trust(c.id, "scam").toUpperCase(), ai_allowed: ai.policy.get(c.id).ai_allowed, scam_warn_enabled: ctx.warner?.get(c.id).enabled ?? false })),
+				chats: chats.map((c) => ({ chat_id: c.id, name: c.name, ai: ai.policy.trust(c.id, "ai").toUpperCase(), scam: ai.policy.trust(c.id, "scam").toUpperCase(), ai_allowed: ai.policy.get(c.id).ai_allowed, ai_blocked: ai.policy.get(c.id).ai_blocked, scam_warn_enabled: ctx.warner?.get(c.id).enabled ?? false })),
 				recent_changes: ai.policy.trustLog(20).filter((r) => store.getChat(r.chat_id)?.allowed === 1),
 			};
 		}

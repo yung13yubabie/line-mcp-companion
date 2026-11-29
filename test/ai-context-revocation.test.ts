@@ -71,18 +71,21 @@ function fixture() {
 	};
 }
 type Fixture = ReturnType<typeof fixture>;
-type Change = "hidden" | "deleted" | "whitelist" | "ai-off" | "consent" | "link-off";
+type Change = "hidden" | "deleted" | "whitelist" | "ai-off" | "consent" | "block-reopen" | "link-off";
 function revoke(f: Fixture, change: Change) {
 	if (change === "hidden") f.store.markHidden(CHAT, "other", "unsent");
 	else if (change === "deleted") f.store.db.prepare("DELETE FROM message WHERE chat_id = ? AND id = ?").run(CHAT, "other");
 	else if (change === "whitelist") f.whitelist.set(CHAT, false);
 	else if (change === "ai-off") f.policy.setAiEnabled(false);
 	else if (change === "consent") f.policy.set(CHAT, { ai_allowed: false });
-	else f.store.setSetting(`link_read:${CHAT}`, "off");
+	else if (change === "block-reopen") {
+		f.policy.set(CHAT, { ai_blocked: true });
+		f.policy.set(CHAT, { ai_blocked: false });
+	} else f.store.setSetting(`link_read:${CHAT}`, "off");
 }
-const revoked = /message_hidden|chat_not_allowed|not allowed|ai_disabled|ai_not_allowed|link_reading_off/;
+const revoked = /message_hidden|chat_not_allowed|not allowed|ai_disabled|ai_not_allowed|ai_chat_blocked|link_reading_off/;
 
-for (const change of ["hidden", "deleted", "whitelist", "ai-off", "consent", "link-off"] as const) {
+for (const change of ["hidden", "deleted", "whitelist", "ai-off", "consent", "block-reopen", "link-off"] as const) {
 	test(`digest: ${change} during first link blocks second URL, model, persistence`, async () => {
 		const f = fixture();
 		try {
@@ -107,7 +110,7 @@ test("digest: withdrawal while model is in flight prevents saving or returning t
 	} finally { f.close(); }
 });
 
-for (const change of ["hidden", "deleted", "whitelist", "ai-off", "consent"] as const) {
+for (const change of ["hidden", "deleted", "whitelist", "ai-off", "consent", "block-reopen"] as const) {
 	test(`social draft: ${change} during first model blocks later rewrite and persistence`, async () => {
 		const f = fixture();
 		try {
@@ -267,4 +270,17 @@ test("image completion revocation prevents files and outbox; authorized image st
 			else { assert.equal((await pending).route, "pending"); assert.equal(readdirSync(join(f.home, "ai-images")).length, 1); assert.equal(f.outbox.list({}).length, 1); }
 		} finally { f.close(); }
 	}
+});
+
+
+test("suggestion cannot return or queue old provider output after quick block and unblock", async () => {
+	const f = fixture();
+	try {
+		const gate = latch(); f.setChat(async () => { gate.signal(); await gate.hold; return "synthetic reply"; });
+		const pending = f.ai.suggestToQueue(CHAT, "ui", "ui");
+		await gate.started; revoke(f, "block-reopen"); gate.release();
+		await assert.rejects(pending, /ai_chat_blocked/);
+		assert.equal(f.calls.length, 1);
+		assert.equal(f.outbox.list().length, 0);
+	} finally { f.close(); }
 });

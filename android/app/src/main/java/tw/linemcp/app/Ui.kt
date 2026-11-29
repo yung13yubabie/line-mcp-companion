@@ -40,6 +40,7 @@ fun friendly(e: Throwable): String = when ((e as? ControlError)?.code) {
     "kill_switch" -> "緊急停止中，先到總控台解除"
     "ai_disabled" -> "AI 代聊總開關還沒打開（總控台）"
     "chat_not_allowed" -> "這個聊天沒有開放給 AI / MCP"
+    "ai_chat_blocked" -> "這個聊天已封鎖 AI 代聊"
     "ai_not_allowed" -> "這個聊天還沒加入 AI 代聊名單"
     "mode_off" -> "這個聊天的 AI 模式是關閉的"
     "image_not_allowed" -> "這個聊天沒有開放生成圖片"
