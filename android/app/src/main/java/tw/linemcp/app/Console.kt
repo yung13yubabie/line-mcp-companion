@@ -133,7 +133,7 @@ fun ConsoleScreen(client: ControlClient, go: (Screen) -> Unit) {
                             }
                         }
                     }
-                    Pill(if (!c.optBoolean("ai_allowed")) "未加入代聊" else MODE_LABEL[c.optString("mode")] ?: "", if (c.optBoolean("ai_allowed") && c.optString("mode") != "off") LineGreen else Color.Gray)
+                    Pill(if (c.optBoolean("ai_blocked")) "代聊已封鎖" else if (!c.optBoolean("ai_allowed")) "未加入代聊" else MODE_LABEL[c.optString("mode")] ?: "", if (!c.optBoolean("ai_blocked") && c.optBoolean("ai_allowed") && c.optString("mode") != "off") LineGreen else Color.Gray)
                 }
             }
         }
@@ -379,6 +379,7 @@ fun ChatAiScreen(client: ControlClient, chatId: String, name: String, type: Stri
         val c = cfg ?: run { Loading(); return@Page }
         msg?.let { Text(it, color = Danger, fontSize = 13.sp) }
         Section("AI 代聊", "跟 MCP 白名單分開：兩邊都勾才會生效") {
+            ToggleRow("封鎖此聊天的 AI 代聊", c.optBoolean("ai_blocked"), "保留聊天存取與反詐設定；已排回覆作廢，解除後保持審核、不補送") { patch(JSONObject().put("ai_blocked", it)) }
             ToggleRow("加入 AI 代聊名單", c.optBoolean("ai_allowed")) { patch(JSONObject().put("ai_allowed", it)) }
             Text("模式", fontSize = 13.sp)
             Chips(listOf("off" to "關閉", "suggest" to "僅建議回覆", "auto" to "AI 代聊"), c.optString("mode")) { patch(JSONObject().put("mode", it)) }

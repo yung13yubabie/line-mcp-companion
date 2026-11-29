@@ -29,9 +29,9 @@ export function redact(s: string, max = 80): string {
 // General audit is deliberately metadata-only. Free-form strings (including provider
 // errors, client names, URLs, prompts and message excerpts) belong in neither stream.
 const NUMBER_FIELDS = new Set(["id", "alert", "alert_id", "count", "n", "ms", "rows", "bytes", "items", "warnings", "sources", "completed_parts", "attempted_parts", "returned_to_pending", "cancelled", "rate_limited", "report_failures", "unauthorized", "forbidden", "replay", "expired", "invalid_request"]);
-const BOOLEAN_FIELDS = new Set(["enabled", "edited", "approved_by_user", "ai_allowed", "confirm_send", "trusted", "deidentify", "vision", "image_gen", "voice", "on"]);
+const BOOLEAN_FIELDS = new Set(["enabled", "edited", "approved_by_user", "ai_allowed", "ai_blocked", "confirm_send", "trusted", "deidentify", "vision", "image_gen", "voice", "on"]);
 const ENUM_FIELDS: Record<string, ReadonlySet<string>> = {
- reason: new Set(["kill_switch", "ai_disabled", "chat_not_allowed", "ai_not_allowed", "mode_off", "image_not_allowed", "outside_active_hours", "rate_interval", "hourly_cap", "chat_daily_cap", "daily_cap", "no_digest", "port_in_use", "start_failed"]),
+ reason: new Set(["kill_switch", "ai_disabled", "chat_not_allowed", "ai_not_allowed", "ai_chat_blocked", "mode_off", "image_not_allowed", "outside_active_hours", "rate_interval", "hourly_cap", "chat_daily_cap", "daily_cap", "no_digest", "port_in_use", "start_failed"]),
  kind: new Set(["text", "sticker", "image"]),
  origin: new Set(["mcp", "ui", "auto", "scam_warn"]),
  mode: new Set(["off", "review", "auto", "suggest"]),

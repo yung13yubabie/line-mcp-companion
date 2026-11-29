@@ -256,15 +256,23 @@ export class AiService {
 	/** Read-only AI work follows current consent and the original source identities.
 	 * Rechecking cannot retract an in-flight request; it gates later requests and result release.
 	 */
-	#assertReadContext(chatId: string, sourceIds: readonly (string | undefined)[], requireLinks = false): void {
+	#assertBlockEpoch(chatId: string, epoch: number): void {
+		if (this.policy.blockEpoch(chatId) !== epoch) throw denyError("ai_chat_blocked");
+	}
+
+	#assertReadContext(chatId: string, sourceIds: readonly (string | undefined)[], requireLinks = false) {
 		if (!this.policy.aiEnabled) throw denyError("ai_disabled");
-		if (this.store.getChat(chatId)?.allowed !== 1) throw denyError("chat_not_allowed");
-		if (!this.policy.get(chatId).ai_allowed) throw denyError("ai_not_allowed");
+		const chat = this.store.getChat(chatId);
+		if (!chat || chat.allowed !== 1) throw denyError("chat_not_allowed");
+		const cfg = this.policy.get(chatId);
+		if (cfg.ai_blocked) throw denyError("ai_chat_blocked");
+		if (!cfg.ai_allowed) throw denyError("ai_not_allowed");
 		for (const id of sourceIds) {
 			const source = id === undefined ? undefined : this.store.getMessage(chatId, id);
 			if (!source || source.hidden) throw new Error("message_hidden: source no longer available");
 		}
 		if (requireLinks && this.store.getSetting(`link_read:${chatId}`) !== "on") throw new Error("link_reading_off: link consent revoked");
+		return chat;
 	}
 
 	/**
@@ -287,7 +295,9 @@ export class AiService {
 		}
 		// A source can be withdrawn or consent revoked while a provider is awaited.
 		// Recheck before starting a later model pass and before releasing its result.
+		const epoch = this.policy.blockEpoch(chatId);
 		const assertCurrentContext = () => {
+			this.#assertBlockEpoch(chatId, epoch);
 			const current = this.policy.checkBasic(chatId, "text");
 			if (!current.ok) throw denyError(current.reason);
 			for (const h of [...history, ...(target ? [target] : [])]) {
@@ -367,7 +377,9 @@ export class AiService {
 
 	/** 產生建議並放進確認佇列（UI「取得建議」與 suggest 模式使用） */
 	async suggestToQueue(chatId: string, actor: Actor, origin: "suggest" | "ui", instruction?: string | null, replyTo?: string | null): Promise<OutboxItem> {
+		const epoch = this.policy.blockEpoch(chatId);
 		const s = await this.suggest(chatId, actor, instruction, replyTo);
+		this.#assertBlockEpoch(chatId, epoch);
 		this.outbox.supersede(chatId, ["suggest", "auto"]);
 		return this.outbox.enqueue({ chatId, ...suggestionPayload(s), origin, replyTo, flags: s.flags, forcePending: true }, actor).item;
 	}
@@ -384,7 +396,9 @@ export class AiService {
 		// M-2：說明文字走與 send_message 相同的旗標；提示詞含網址／聯絡方式（要在圖上畫網址）也強制確認
 		const flags = [...contentFlags(caption, detectInjection), ...(detectInjection(prompt).suspected ? ["injection_suspected"] : []), ...(scanContacts(prompt).kinds.length ? ["prompt_contact"] : [])];
 		if (origin === "mcp" && this.store.getSetting(`mcp_send_ok:${chatId}`) !== "on") flags.push("mcp_first_send");
+		const epoch = this.policy.blockEpoch(chatId);
 		const assertCurrentContext = () => {
+			this.#assertBlockEpoch(chatId, epoch);
 			const current = this.policy.checkBasic(chatId, "image");
 			if (!current.ok) throw denyError(current.reason);
 		};
@@ -415,13 +429,14 @@ export class AiService {
 		for (const [chatId, lastId] of byChat) {
 			const b = this.policy.checkBasic(chatId, "text");
 			if (!b.ok) continue;
+			const epoch = this.policy.blockEpoch(chatId);
 			const prev = this.#timers.get(chatId);
 			if (prev) clearTimeout(prev);
 			this.#timers.set(
 				chatId,
 				setTimeout(() => {
 					this.#timers.delete(chatId);
-					void this.autoReply(chatId, lastId).catch(() => {});
+					if (this.policy.blockEpoch(chatId) === epoch) void this.autoReply(chatId, lastId).catch(() => {});
 				}, this.#opts.debounceMs ?? 5_000),
 			);
 		}
@@ -449,7 +464,9 @@ export class AiService {
 			}
 			const last = this.store.getMessages(chatId, { limit: 20 }).find((m) => !m.hidden);
 			if (!last || last.from_self === 1) return null; // 使用者已經回了（或只剩被隱藏的訊息）
+			const epoch = this.policy.blockEpoch(chatId);
 			const s = await this.suggest(chatId, "auto");
+			this.#assertBlockEpoch(chatId, epoch);
 			const origin = cfg.mode === "auto" ? "auto" : "suggest";
 			this.outbox.supersede(chatId, ["suggest", "auto"]);
 			try {
@@ -492,14 +509,15 @@ export class AiService {
 
 	/** 需要：AI 總開關 + 會話同時在 MCP 白名單與 AI 白名單。kill switch 不影響（不會發送任何東西）。 */
 	async draftSocialPost(input: { chatId: string; platform: Platform; mode: "A" | "B" | "C"; note?: string | null; limit?: number }, actor: Actor): Promise<{ id: number; text: string; warnings: string[] }> {
-		if (!this.policy.aiEnabled) throw denyError("ai_disabled");
-		const chat = this.store.getChat(input.chatId);
-		if (!chat || chat.allowed !== 1) throw denyError("chat_not_allowed");
-		if (!this.policy.get(input.chatId).ai_allowed) throw denyError("ai_not_allowed");
+		const chat = this.#assertReadContext(input.chatId, []);
 		if (!["facebook", "instagram", "threads", "x"].includes(input.platform)) throw new Error("unknown platform");
 		const messages = this.#history(input.chatId, Math.min(80, input.limit ?? 40));
 		const sourceIds = messages.map((message) => message.id);
-		const assertCurrentContext = () => this.#assertReadContext(input.chatId, sourceIds);
+		const epoch = this.policy.blockEpoch(input.chatId);
+		const assertCurrentContext = () => {
+			this.#assertBlockEpoch(input.chatId, epoch);
+			this.#assertReadContext(input.chatId, sourceIds);
+		};
 		const participantNames = [...new Set(messages.filter((m) => !m.fromSelf).map((m) => m.sender))];
 		const pin = { platform: input.platform, mode: input.mode, chatName: chat.name, messages, participantNames, voice: this.voice(), note: input.note };
 		assertCurrentContext();
@@ -540,10 +558,7 @@ export class AiService {
 	async generateDigest(chatId: string, start: number, end: number, actor: Actor): Promise<Digest> {
 		const ds = this.digests;
 		if (!ds) throw new Error("digests unavailable");
-		if (!this.policy.aiEnabled) throw denyError("ai_disabled");
-		const chat = this.store.getChat(chatId);
-		if (!chat || chat.allowed !== 1) throw denyError("chat_not_allowed");
-		if (!this.policy.get(chatId).ai_allowed) throw denyError("ai_not_allowed");
+		const chat = this.#assertReadContext(chatId, []);
 		const rows = this.store
 			.getMessages(chatId, { after: start - 1, before: end, limit: 300 })
 			.filter((m) => !m.hidden && m.text)
@@ -551,7 +566,11 @@ export class AiService {
 		if (!rows.length) throw new Error("no_messages_in_period");
 		const sourceIds = rows.map((row) => row.id);
 		let usedLinks = false;
-		const assertCurrentContext = () => this.#assertReadContext(chatId, sourceIds, usedLinks);
+		const epoch = this.policy.blockEpoch(chatId);
+		const assertCurrentContext = () => {
+			this.#assertBlockEpoch(chatId, epoch);
+			this.#assertReadContext(chatId, sourceIds, usedLinks);
+		};
 		assertCurrentContext();
 		const deid = this.shouldDeidentify();
 		const dmap = { names: new Map<string, string>() };

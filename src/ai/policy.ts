@@ -17,6 +17,8 @@ export interface ChatAiConfig {
 	chat_id: string;
 	/** AI 代聊白名單（與 MCP 存取白名單分開，兩者都要勾才會生效） */
 	ai_allowed: boolean;
+	/** Explicit local stop, even if both allowlists still include this chat. */
+	ai_blocked: boolean;
 	mode: AiMode;
 	/** 去 AI 味（Lieflat Less AI Tone 規則）檢查 / 改寫 */
 	style_lieflat: boolean;
@@ -48,6 +50,7 @@ export interface TrustChange {
 
 export const DEFAULT_CHAT_AI: Omit<ChatAiConfig, "chat_id"> = {
 	ai_allowed: false,
+	ai_blocked: false,
 	mode: "off",
 	style_lieflat: true,
 	allow_image: false,
@@ -68,6 +71,7 @@ export type DenyReason =
 	| "ai_disabled"
 	| "chat_not_allowed"
 	| "ai_not_allowed"
+	| "ai_chat_blocked"
 	| "mode_off"
 	| "image_not_allowed"
 	| "outside_active_hours"
@@ -153,6 +157,7 @@ export class AiPolicy {
 		return {
 			chat_id: chatId,
 			ai_allowed: r.ai_allowed === 1,
+			ai_blocked: r.ai_blocked === 1,
 			style_lieflat: r.style_lieflat !== 0,
 			mode: (["off", "suggest", "auto"].includes(String(r.mode)) ? r.mode : "off") as AiMode,
 			allow_image: r.allow_image === 1,
@@ -167,42 +172,58 @@ export class AiPolicy {
 		};
 	}
 
+	/** Persisted epoch invalidates old requests even if blocking is quickly undone. */
+	blockEpoch(chatId: string): number {
+		const row = this.store.db.prepare("SELECT ai_block_epoch FROM chat_ai WHERE chat_id = ?").get(chatId) as { ai_block_epoch: number } | undefined;
+		return row?.ai_block_epoch ?? 0;
+	}
+
 	/** 只允許白名單會話設定 AI；值會被夾在安全範圍內。 */
 	set(chatId: string, patch: Partial<Omit<ChatAiConfig, "chat_id">>): ChatAiConfig {
-		const chat = this.store.getChat(chatId);
-		if (!chat || chat.allowed !== 1) throw new ChatNotAllowedError();
-		const prev = this.get(chatId);
-		// 信任狀態只能透過 setTrust() 改（才會留下紀錄）；移出 AI 代聊名單時自動降回 review
-		const c = { ...prev, ...patch, confirm_send: prev.confirm_send };
-		const demote = !prev.confirm_send && !c.ai_allowed;
-		if (demote) c.confirm_send = true;
-		const mode: AiMode = ["off", "suggest", "auto"].includes(c.mode) ? c.mode : "off";
-		const minute = (v: unknown) => (v === null || v === undefined || v === "" ? null : int(v, 0, 1439, 0));
-		this.store.db
-			.prepare(
-				`INSERT INTO chat_ai(chat_id, ai_allowed, mode, style_lieflat, allow_image, confirm_send, min_interval_sec, delay_sec, max_per_hour, max_per_day, active_start, active_end, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(chat_id) DO UPDATE SET ai_allowed=excluded.ai_allowed, mode=excluded.mode, style_lieflat=excluded.style_lieflat, allow_image=excluded.allow_image, confirm_send=excluded.confirm_send,
-				   min_interval_sec=excluded.min_interval_sec, delay_sec=excluded.delay_sec, max_per_hour=excluded.max_per_hour,
-				   max_per_day=excluded.max_per_day, active_start=excluded.active_start, active_end=excluded.active_end, updated_at=excluded.updated_at`,
-			)
-			.run(
-				chatId,
-				c.ai_allowed ? 1 : 0,
-				mode,
-				c.style_lieflat === false ? 0 : 1,
-				c.allow_image ? 1 : 0,
-				c.confirm_send === false ? 0 : 1,
-				int(c.min_interval_sec, 10, 86_400, 300),
-				int(c.delay_sec, 0, 3_600, 30),
-				int(c.max_per_hour, 0, 60, 4),
-				int(c.max_per_day, 0, 200, 10),
-				minute(c.active_start),
-				minute(c.active_end),
-				this.clock.now(),
-			);
-		if (demote) this.#logTrust(chatId, "ai", "auto", "review", "system", "removed_from_ai_whitelist");
-		return this.get(chatId);
+		return this.store.transaction(() => {
+			const chat = this.store.getChat(chatId);
+			if (!chat || chat.allowed !== 1) throw new ChatNotAllowedError();
+			const prev = this.get(chatId);
+			// 信任狀態只能透過 setTrust() 改；移出名單或封鎖時自動降回 review 並留存紀錄
+			const c = { ...prev, ...patch, confirm_send: prev.confirm_send };
+			const demote = !prev.confirm_send && (!c.ai_allowed || c.ai_blocked);
+			const newlyBlocked = !prev.ai_blocked && c.ai_blocked;
+			if (demote) c.confirm_send = true;
+			const mode: AiMode = ["off", "suggest", "auto"].includes(c.mode) ? c.mode : "off";
+			const minute = (v: unknown) => (v === null || v === undefined || v === "" ? null : int(v, 0, 1439, 0));
+			this.store.db
+				.prepare(
+					`INSERT INTO chat_ai(chat_id, ai_allowed, ai_blocked, mode, style_lieflat, allow_image, confirm_send, min_interval_sec, delay_sec, max_per_hour, max_per_day, active_start, active_end, updated_at, ai_block_epoch)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					 ON CONFLICT(chat_id) DO UPDATE SET ai_allowed=excluded.ai_allowed, ai_blocked=excluded.ai_blocked, mode=excluded.mode, style_lieflat=excluded.style_lieflat, allow_image=excluded.allow_image, confirm_send=excluded.confirm_send,
+					   min_interval_sec=excluded.min_interval_sec, delay_sec=excluded.delay_sec, max_per_hour=excluded.max_per_hour,
+					   max_per_day=excluded.max_per_day, active_start=excluded.active_start, active_end=excluded.active_end, updated_at=excluded.updated_at, ai_block_epoch=chat_ai.ai_block_epoch+excluded.ai_block_epoch`,
+				)
+				.run(
+					chatId,
+					c.ai_allowed ? 1 : 0,
+					c.ai_blocked ? 1 : 0,
+					mode,
+					c.style_lieflat === false ? 0 : 1,
+					c.allow_image ? 1 : 0,
+					c.confirm_send === false ? 0 : 1,
+					int(c.min_interval_sec, 10, 86_400, 300),
+					int(c.delay_sec, 0, 3_600, 30),
+					int(c.max_per_hour, 0, 60, 4),
+					int(c.max_per_day, 0, 200, 10),
+					minute(c.active_start),
+					minute(c.active_end),
+					this.clock.now(),
+					newlyBlocked ? 1 : 0,
+				);
+			if (demote) this.#logTrust(chatId, "ai", "auto", "review", "system", c.ai_blocked ? "ai_chat_blocked" : "removed_from_ai_whitelist");
+			if (newlyBlocked) {
+				this.store.db.prepare(
+					"UPDATE outbox SET status='expired', scheduled_at=NULL, error='ai_chat_blocked' WHERE chat_id=? AND origin!='scam_warn' AND status IN ('pending','approved')",
+				).run(chatId);
+			}
+			return this.get(chatId);
+		});
 	}
 
 	// ---- 信任狀態（每會話、每功能分開：ai = AI 代聊回覆，scam = 反詐提醒） ----
@@ -225,7 +246,11 @@ export class AiPolicy {
 		if (prev === state) return prev;
 		if (state === "auto") {
 			if (this.killSwitch) throw denyError("kill_switch");
-			if (feature === "ai" && !this.get(chatId).ai_allowed) throw denyError("ai_not_allowed");
+			if (feature === "ai") {
+				const cfg = this.get(chatId);
+				if (cfg.ai_blocked) throw denyError("ai_chat_blocked");
+				if (!cfg.ai_allowed) throw denyError("ai_not_allowed");
+			}
 		}
 		const now = this.clock.now();
 		if (feature === "ai") {
@@ -303,6 +328,7 @@ export class AiPolicy {
 		const chat = this.store.getChat(chatId);
 		if (!chat || chat.allowed !== 1) return { ok: false, reason: "chat_not_allowed" };
 		const cfg = this.get(chatId);
+		if (cfg.ai_blocked) return { ok: false, reason: "ai_chat_blocked" };
 		if (!cfg.ai_allowed) return { ok: false, reason: "ai_not_allowed" };
 		if (cfg.mode === "off") return { ok: false, reason: "mode_off" };
 		if (kind === "image" && !cfg.allow_image) return { ok: false, reason: "image_not_allowed" };

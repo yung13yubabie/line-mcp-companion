@@ -293,7 +293,7 @@ export async function startControlHttp(deps: ControlDeps, opts: { port?: number;
 			store.listChats().map((c) => {
 				const last = store.getMessages(c.id, { limit: 1 })[0];
 				const ai = deps.ai?.policy.get(c.id);
-				return { id: c.id, type: c.type, name: c.name, allowed: c.allowed === 1, last_message_at: c.last_message_at, preview: last ? preview(last) : "", member_count: c.member_count, ai_allowed: ai?.ai_allowed ?? false, ai_mode: ai?.mode ?? "off" };
+				return { id: c.id, type: c.type, name: c.name, allowed: c.allowed === 1, last_message_at: c.last_message_at, preview: last ? preview(last) : "", member_count: c.member_count, ai_allowed: !!ai && ai.ai_allowed && !ai.ai_blocked, ai_mode: ai?.mode ?? "off" };
 			}),
 		"GET /control/messages": (url) => {
 			// UI 自己的檢視（使用者本人），不受 MCP 白名單限制；同樣不呼叫任何已讀 API
@@ -378,8 +378,11 @@ export async function startControlHttp(deps: ControlDeps, opts: { port?: number;
 			const b = await body(req);
 			const chatId = String(b.chat_id ?? "");
 			const { chat_id: _c, ...patch } = b;
+			for (const name of ["ai_allowed", "ai_blocked", "allow_image", "style_lieflat"]) {
+				if (Object.hasOwn(patch, name) && typeof patch[name] !== "boolean") throw new HttpError(400, `invalid ${name}`);
+			}
 			const cfg = ai.policy.set(chatId, patch as never);
-			ai.audit.log("ui", "chat_ai_updated", { chatId, detail: { mode: cfg.mode, ai_allowed: cfg.ai_allowed, confirm_send: cfg.confirm_send } });
+			ai.audit.log("ui", "chat_ai_updated", { chatId, detail: { mode: cfg.mode, ai_allowed: cfg.ai_allowed, ai_blocked: cfg.ai_blocked, confirm_send: cfg.confirm_send } });
 			return chatAiView(cfg);
 		},
 

@@ -73,6 +73,8 @@ export function openDatabase(path: string): Store {
 	// 舊版資料庫補欄位（CREATE TABLE IF NOT EXISTS 不會改既有表）
 	for (const [table, col, ddl] of [
 		["outbox", "mentions_json", "TEXT"],
+		["chat_ai", "ai_blocked", "INTEGER NOT NULL DEFAULT 0"],
+		["chat_ai", "ai_block_epoch", "INTEGER NOT NULL DEFAULT 0"],
 		["message", "hidden", "TEXT"],
 		["scam_alert", "category", "TEXT"],
 		["scam_warn", "trust", "TEXT NOT NULL DEFAULT 'review'"],
