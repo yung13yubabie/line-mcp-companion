@@ -765,6 +765,11 @@ export async function startControlHttp(deps: ControlDeps, opts: { port?: number;
 		},
 
 		// Manual, local, plain-text review drafts. No approve/send counterpart.
+		"POST /control/text-forward-drafts/destinations": async (_u, req) => {
+			const b = await body(req);
+			if (Object.keys(b).length !== 1 || typeof b.source_chat_id !== "string") throw new HttpError(400, "expected only source_chat_id");
+			return textForwardDrafts.listDestinationChoices(b.source_chat_id);
+		},
 		"POST /control/text-forward-drafts/create": async (_u, req) => {
 			const b = await body(req);
 			if (Object.keys(b).length !== 3 || typeof b.source_chat_id !== "string"

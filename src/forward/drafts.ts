@@ -112,6 +112,28 @@ export class TextForwardDrafts {
 		return text;
 	}
 
+	/** Minimal local picker: no message previews, AI state, or member details. */
+	listDestinationChoices(sourceChatId: string): { choices: { id: string; name: string }[]; more: boolean } {
+		if (!sourceChatId || sourceChatId.length > 128 || /[\s\p{Cc}]/u.test(sourceChatId)) throw new ForwardDraftUnavailable();
+		return this.#store.transaction(() => {
+			if (this.#store.getSetting("ai_kill_switch") === "on") throw new ForwardDraftUnavailable();
+			this.#chatEpoch(sourceChatId);
+			const rows = this.#store.db.prepare(
+				`SELECT c.id, substr(c.name, 1, 120) AS name
+				 FROM chat c LEFT JOIN chat_ai a ON a.chat_id = c.id
+				 WHERE c.id <> ? AND c.allowed = 1 AND length(c.id) BETWEEN 1 AND 128
+				 AND (a.chat_id IS NULL OR (a.ai_blocked = 0 AND typeof(a.ai_block_epoch) = 'integer'
+				 AND a.ai_block_epoch BETWEEN 0 AND 9007199254740991))
+				 ORDER BY c.last_message_at DESC, c.id LIMIT 201`,
+			).all(sourceChatId) as { id: string; name: string | null }[];
+			return {
+				choices: rows.slice(0, 200).filter((row) => !/[\s\p{Cc}]/u.test(row.id))
+					.map((row) => ({ id: row.id, name: row.name ?? "" })),
+				more: rows.length > 200,
+			};
+		});
+	}
+
 	createManualSelection(input: Selection): Draft {
 		const pick = selection(input);
 		const store = this.#store;

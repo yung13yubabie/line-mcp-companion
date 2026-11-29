@@ -42,7 +42,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class ChatItem(val id: String, val name: String, val type: String, val allowed: Boolean, val preview: String, val lastAt: Long, val members: Int, val aiAllowed: Boolean = false, val aiMode: String = "off")
-data class Msg(val id: String, val sender: String?, val fromSelf: Boolean, val sentAt: Long, val type: String, val text: String?, val mediaName: String?, val replyTo: String?, val stickerId: String?)
+data class Msg(val id: String, val sender: String?, val fromSelf: Boolean, val sentAt: Long, val type: String, val text: String?, val mediaName: String?, val replyTo: String?, val stickerId: String?, val decryptState: String = "", val hidden: Boolean = true)
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -249,7 +249,7 @@ fun ChatListScreen(state: JSONObject, chats: List<ChatItem>, onToggle: (ChatItem
 fun parseMsgs(a: JSONArray): List<Msg> = (0 until a.length()).map { i -> a.getJSONObject(i).let {
     Msg(it.getString("id"), it.optString("sender_name").ifEmpty { null }, it.optInt("from_self") == 1, it.getLong("sent_at"),
         it.optString("content_type"), if (it.isNull("text")) null else it.getString("text"), if (it.isNull("media_name")) null else it.getString("media_name"),
-        if (it.isNull("reply_to")) null else it.optString("reply_to"), it.optJSONObject("sticker")?.optString("sticker_id"))
+        if (it.isNull("reply_to")) null else it.optString("reply_to"), it.optJSONObject("sticker")?.optString("sticker_id"), it.optString("decrypt_state"), !it.has("hidden") || !it.isNull("hidden"))
 } }
 
 fun msgPreview(m: Msg): String = when (m.type) {
@@ -267,6 +267,8 @@ fun ChatRoomScreen(client: ControlClient, chat: ChatItem, focus: String? = null,
     var msgs by remember { mutableStateOf(listOf<Msg>()) }
     var loaded by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<Msg?>(null) }
+    var menuTarget by remember(chat.id) { mutableStateOf<Msg?>(null) }
+    var forwardSelection by remember(chat.id) { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
     LaunchedEffect(chat.id, refresh) {
@@ -285,7 +287,7 @@ fun ChatRoomScreen(client: ControlClient, chat: ChatItem, focus: String? = null,
         TopBar(chat.name, onBack = onBack, action = { Text("AI 設定", color = LineGreen, modifier = Modifier.clickable { onAiSettings() }) })
         Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (chat.allowed) "MCP 可讀取" else "MCP 看不到這裡", fontSize = 12.sp, color = if (chat.allowed) LineGreen else Color.Gray, modifier = Modifier.weight(1f))
-            Text("長按訊息可以回覆這則", fontSize = 12.sp, color = Color.Gray)
+            Text("長按開啟訊息選項", fontSize = 12.sp, color = Color.Gray)
         }
         if (!loaded) LinearProgressIndicator(Modifier.fillMaxWidth(), color = LineGreen)
         LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -293,7 +295,7 @@ fun ChatRoomScreen(client: ControlClient, chat: ChatItem, focus: String? = null,
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (m.fromSelf) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
                     if (m.fromSelf) Text(fmtTime(m.sentAt), fontSize = 10.sp, color = Color.White, modifier = Modifier.padding(end = 4.dp))
                     Column(horizontalAlignment = if (m.fromSelf) Alignment.End else Alignment.Start,
-                        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { replyTarget = m })) {
+                        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { menuTarget = m }, onLongClickLabel = "訊息選項")) {
                         if (!m.fromSelf && chat.type != "USER") Text(m.sender ?: "", fontSize = 11.sp, color = Color.White)
                         if (m.type == "STICKER" && m.stickerId != null) {
                             StickerImage(client, m.stickerId)
@@ -318,7 +320,25 @@ fun ChatRoomScreen(client: ControlClient, chat: ChatItem, focus: String? = null,
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().background(Color.White).padding(12.dp)) { Text("不會標已讀。要回覆的話，長按那則訊息就好", color = Color.Gray, fontSize = 12.sp) }
+        Row(Modifier.fillMaxWidth().background(Color.White).padding(12.dp)) { Text("不會標已讀。長按訊息可查看操作", color = Color.Gray, fontSize = 12.sp) }
+    }
+    menuTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { menuTarget = null },
+            title = { Text("訊息選項") },
+            text = {
+                Column {
+                    TextButton(onClick = { menuTarget = null; replyTarget = target }) { Text("回覆這則") }
+                    if (chat.allowed && canPickForwardText(target.id, target.type, target.text, target.decryptState, target.hidden)) {
+                        TextButton(onClick = { menuTarget = null; forwardSelection = target.id }) { Text("建立轉傳草稿（不傳送）") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menuTarget = null }) { Text("關閉") } },
+        )
+    }
+    forwardSelection?.let { sourceId ->
+        LocalForwardDraftDialog(client, chat.id, sourceId, onDismiss = { forwardSelection = null })
     }
     linkMsg?.let { m -> LinkDialog(client, chat.id, m, onDismiss = { linkMsg = null }) }
     replyTarget?.let { t -> ReplyDialog(client, chat, t, onDismiss = { replyTarget = null }, onSent = { replyTarget = null; refresh++ }) }

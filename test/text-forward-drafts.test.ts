@@ -132,6 +132,40 @@ test("fails closed for invalid selections, unreadable policy, expired drafts and
 	}
 });
 
+test("destination picker returns only bounded explicitly allowed nonblocked chat references", () => {
+	const store = openDatabase(":memory:");
+	try {
+		seed(store);
+		const drafts = new TextForwardDrafts(store);
+		const policy = new AiPolicy(store);
+		const denied = "c.synthetic-denied";
+		store.upsertChat({ id: denied, name: "Do not disclose", type: "GROUP" });
+		assert.deepEqual(drafts.listDestinationChoices(FROM), { choices: [{ id: TO, name: "" }], more: false });
+		policy.set(TO, { ai_blocked: true });
+		assert.deepEqual(drafts.listDestinationChoices(FROM), { choices: [], more: false });
+		policy.set(TO, { ai_blocked: false });
+		for (let i = 0; i < 205; i++) {
+			const id = `c.synthetic-allowed.${i}`;
+			store.upsertChat({ id, name: "x".repeat(160), type: "GROUP" });
+			store.setAllowed(id, true);
+		}
+		const limited = drafts.listDestinationChoices(FROM);
+		assert.equal(limited.more, true);
+		assert.equal(limited.choices.length, 200);
+		assert.ok(limited.choices.every((row) => row.id !== denied && row.id !== FROM && row.name.length <= 120));
+		store.setAllowed(FROM, false);
+		assert.throws(() => drafts.listDestinationChoices(FROM), ForwardDraftUnavailable);
+		store.setAllowed(FROM, true);
+		policy.setKillSwitch(true);
+		assert.throws(() => drafts.listDestinationChoices(FROM), ForwardDraftUnavailable);
+		policy.setKillSwitch(false);
+		store.db.exec("ALTER TABLE chat_ai DROP COLUMN ai_block_epoch");
+		assert.throws(() => drafts.listDestinationChoices(FROM), ForwardDraftUnavailable);
+	} finally {
+		store.close();
+	}
+});
+
 test("signed local Control creates, reviews and discards a pending text draft; no unauthenticated or approval path", async () => {
 	const store = openDatabase(":memory:");
 	seed(store);
@@ -161,6 +195,10 @@ test("signed local Control creates, reviews and discards a pending text draft; n
 	};
 	try {
 		assert.equal((await fetch(url + area + "/create", { method: "POST", body: JSON.stringify(create) })).status, 401);
+		const destinationPayload = { source_chat_id: FROM };
+		assert.equal((await fetch(url + area + "/destinations", { method: "POST", body: JSON.stringify(destinationPayload) })).status, 401);
+		assert.deepEqual(await post("/destinations", destinationPayload), { status: 200, body: { choices: [{ id: TO, name: "" }], more: false } });
+		assert.equal((await post("/destinations", { ...destinationPayload, secret: "untrusted" })).status, 400);
 		assert.equal((await post("/create", { ...create, text: "untrusted request text" })).status, 400);
 		const created = await post("/create", create);
 		assert.equal(created.status, 200);
