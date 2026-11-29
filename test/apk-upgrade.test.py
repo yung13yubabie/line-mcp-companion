@@ -104,7 +104,119 @@ class UpgradeTests(unittest.TestCase):
         code,r=self.run_cli(runner=runner); self.assertEqual(code,1); self.assertEqual(r['status'],'blocked')
         self.assertTrue(r['blocked_reasons']); self.assertEqual(r['upgrade_decision'],'blocked')
 
+class PairTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        for name in ("aapt", "apksigner"):
+            path = self.tools / name
+            path.write_text("synthetic never-executed tool")
+            path.chmod(0o755)
+        self.cert = "a" * 64
+        self.report = self.root / "pair.json"
+        self.paths = {}
+        self.metadata = {}
+        for side, code in (("baseline", 5), ("candidate", 6)):
+            for slot, abi in (("arm64", "arm64-v8a"), ("x86_64", "x86_64")):
+                field = f"{side}_{slot}"
+                path = self.root / f"{field}.apk"
+                path.write_text(field)
+                self.paths[field] = path
+                self.metadata[field] = dict(package="tw.linemcp.app", code=code,
+                                            version=f"0.3.{code}", abi=abi)
+        self.calls = 0
+
+    def args(self):
+        args = ["compare-pair", "--package-kind", "release", "--build-tools", str(self.tools),
+                "--expected-signer-sha256", self.cert, "--report", str(self.report)]
+        for field, path in self.paths.items():
+            option = "--" + field.replace("_", "-")
+            args.extend([option, str(path), option + "-sha256",
+                         hashlib.sha256(path.read_bytes()).hexdigest()])
+        return args
+
+    def runner(self, tool, args):
+        self.calls += 1
+        field = Path(args[-1]).read_text()
+        if tool.name == "apksigner":
+            return dict(exit_code=0, output=SIG.format(cert=self.cert))
+        return dict(exit_code=0, output=BAD.format(**self.metadata[field]))
+
+    def run_cli(self, args=None, runner=None):
+        with patch.object(upgrade.review, "run_tool", runner or self.runner):
+            code = upgrade.main(args or self.args())
+        return code, json.loads(self.report.read_text())
+
+    def test_equal_cross_abi_metadata_is_eligible_only_for_an_isolated_test(self):
+        code, result = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls, 8)
+        self.assertEqual(result["command"], "compare-pair")
+        self.assertEqual(result["status"], "metadata_conditions_satisfied")
+        self.assertEqual(result["blocked_reasons"], [])
+        self.assertEqual(result["upgrade_decision"], "eligible_for_authorized_isolated_upgrade_test")
+        self.assertTrue(all(value == "not_tested" for value in result["scope"].values()))
+
+    def test_duplicate_inputs_and_wrong_abi_are_both_blocked(self):
+        self.paths["candidate_arm64"] = self.paths["candidate_x86_64"]
+        code, result = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("distinct_apk_hashes_required", result["blocked_reasons"])
+        self.assertIn("candidate_arm64:unexpected_abi", result["blocked_reasons"])
+        self.assertIn("arm64:abi_mismatch", result["blocked_reasons"])
+
+    def test_cross_abi_build_drift_blocks_even_if_both_upgrade_individually(self):
+        self.metadata["baseline_x86_64"]["version"] = "0.3.5-repacked"
+        self.metadata["candidate_x86_64"]["code"] = 7
+        code, result = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["blocked_reasons"], [
+            "baseline:cross_abi_versionName_mismatch",
+            "candidate:cross_abi_versionCode_mismatch",
+        ])
+
+    def test_wrong_pin_in_one_slot_replaces_previous_passing_pair_report(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        args = self.args()
+        args[-1] = "b" * 64
+        code, result = self.run_cli(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["upgrade_decision"], "blocked")
+        self.assertEqual(result["blocked_reasons"], ["candidate_x86_64:apk_sha256_mismatch"])
+
+    def test_change_in_earlier_slot_is_checked_after_last_slot(self):
+        def runner(tool, args):
+            output = self.runner(tool, args)
+            if self.calls == 8:
+                self.paths["baseline_arm64"].write_text("changed fixture")
+            return output
+        code, result = self.run_cli(runner=runner)
+        self.assertEqual(code, 1)
+        self.assertIn("baseline_arm64:original_changed_after_inspection",
+                      result["blocked_reasons"])
+
+    def test_final_report_write_failure_cannot_return_eligible(self):
+        write_report = upgrade.review.write_report
+        calls = 0
+        def write(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("synthetic write failure")
+            return write_report(*args)
+        stdout = io.StringIO()
+        with patch.object(upgrade.review, "write_report", write), contextlib.redirect_stdout(stdout):
+            code, stored = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(stored["upgrade_decision"], "blocked")
+        self.assertEqual(json.loads(stdout.getvalue())["upgrade_decision"], "blocked")
+
+
 if __name__=='__main__':
-    result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(UpgradeTests))
+    result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(__import__(__name__)))
     print(f'Executed {result.testsRun}; skipped {len(result.skipped)}; failures {len(result.failures)}; errors {len(result.errors)}')
     raise SystemExit(not result.wasSuccessful() or bool(result.skipped) or result.testsRun==0)
