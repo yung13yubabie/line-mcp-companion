@@ -37,6 +37,22 @@ python3 scripts/apk-upgrade.py compare --package-kind release \
 
 這是待具備真正正式基準及合法簽章流程後的指令範本，不是本輪已執行的正式版測試。`signature_metadata_verified`／`metadata_conditions_satisfied`／`eligible_for_authorized_isolated_upgrade_test` 只表示指定檔案的保守 metadata 條件；publisher、source_provenance、runtime、device、data_preservation、upgrade_runtime 均維持 `not_tested`。不等於發布／安裝授權、實際覆蓋或資料保留成功。
 
+## 一次檢查雙架構候選（compare-pair）
+
+若打算同時交付 arm64-v8a 和 x86_64，使用單一 `compare-pair` 報告，避免把不同版本或不同來源的單架構回報拼成一份升級結論。四個檔案都重新用官方工具檢查，不能傳入既有報告；每份 APK 各有固定雜湊，四份雜湊必須不同。兩代各自的兩個 APK 必須有一致的套件名、版本碼、版本名、最低與目標 SDK、簽章，且各自符合指定的 ABI。兩個同 ABI 的新舊配對均須符合原有版本遞增與簽章條件。
+
+```sh
+python3 scripts/apk-upgrade.py compare-pair --package-kind release \
+  --build-tools "$SDK_BUILD_TOOLS" --expected-signer-sha256 "$SIGNER_SHA256" \
+  --baseline-arm64 "$OLD_ARM" --baseline-arm64-sha256 "$OLD_ARM_SHA256" \
+  --baseline-x86-64 "$OLD_X86" --baseline-x86-64-sha256 "$OLD_X86_SHA256" \
+  --candidate-arm64 "$NEW_ARM" --candidate-arm64-sha256 "$NEW_ARM_SHA256" \
+  --candidate-x86-64 "$NEW_X86" --candidate-x86-64-sha256 "$NEW_X86_SHA256" \
+  --report "$PRIVATE_OUTPUT_DIR/upgrade-pair.json"
+```
+
+必須同時確認本次指令 exit 0 且報告為 `command: compare-pair`、`status: metadata_conditions_satisfied`。非零（含參數解析失敗）時，不可查看舊報告當作本次結果。通過也只表示靜態條件允許另行安排經授權的隔離測試，不表示來源或散布資格已確認，也不涵蓋裝置、原地升級或資料保留。本功能不改 APK、簽章、版本與正式發行門檻。
+
 ## 本輪可重跑證據與界線
 
 12項合成 profile／pin／signer／version／ABI／檔案變動／安全 report／timeout 回歸使用明確 synthetic runner，沒有建立或簽署 APK；正向 eligible 只有此合成判斷測試。runner 在 skipped>0、tests=0 或 errors/failures 時非零；既有 Review 15項照跑。Security CI 新增正常入口並保留結果，無權限或 signer 管理變更。
