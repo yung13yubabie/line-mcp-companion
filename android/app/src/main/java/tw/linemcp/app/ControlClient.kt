@@ -144,6 +144,11 @@ class ControlClient(private val token: String, private val base: String = "http:
     suspend fun chats() = getArr("/chats")
     suspend fun info() = getObj("/info")
     suspend fun messages(chatId: String, around: String? = null) = getArr("/messages?chat_id=" + enc(chatId) + "&limit=100" + (around?.let { "&around=" + enc(it) } ?: ""))
+    internal suspend fun forwardDestinations(sourceChatId: String) = postObj("/text-forward-drafts/destinations", JSONObject().put("source_chat_id", sourceChatId))
+    internal suspend fun createForwardDraft(pick: ForwardDraftSelection) = postObj("/text-forward-drafts/create",
+        JSONObject().put("source_chat_id", pick.sourceChatId).put("source_message_id", pick.sourceMessageId).put("destination_chat_id", pick.destinationChatId))
+    internal suspend fun reviewForwardDraft(id: String) = postObj("/text-forward-drafts/review", JSONObject().put("id", id))
+    internal suspend fun discardForwardDraft(id: String) = postObj("/text-forward-drafts/discard", JSONObject().put("id", id))
     suspend fun setAllowed(chatId: String, allowed: Boolean) = post("/chats/allow", JSONObject().put("chat_id", chatId).put("allowed", allowed))
 
     companion object {
