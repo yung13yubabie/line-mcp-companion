@@ -123,6 +123,33 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status, scheduled_at);
 
+-- Manual, local review-only cross-chat forward drafts. Never joined by the outbox sender.
+-- Keep references only, never persist a second copy of the message or attachment metadata.
+CREATE TABLE IF NOT EXISTS local_text_forward_draft (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_chat_id      TEXT NOT NULL,
+  source_message_id   TEXT NOT NULL,
+  destination_chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+  source_block_epoch  INTEGER NOT NULL,
+  target_block_epoch  INTEGER NOT NULL,
+  created_at          INTEGER NOT NULL,
+  UNIQUE (source_chat_id, source_message_id, destination_chat_id),
+  CHECK (source_chat_id <> destination_chat_id),
+  FOREIGN KEY (source_chat_id, source_message_id) REFERENCES message(chat_id, id) ON DELETE CASCADE
+);
+
+-- Revoking a chat invalidates all of its drafts even if later reauthorized.
+CREATE TRIGGER IF NOT EXISTS local_text_forward_draft_chat_revoked
+AFTER UPDATE OF allowed ON chat WHEN new.allowed <> 1 BEGIN
+  DELETE FROM local_text_forward_draft WHERE source_chat_id = new.id OR destination_chat_id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS local_text_forward_draft_source_changed
+AFTER UPDATE OF hidden, text, content_type, decrypt_state ON message
+WHEN old.hidden IS NOT new.hidden OR old.text IS NOT new.text
+     OR old.content_type IS NOT new.content_type OR old.decrypt_state IS NOT new.decrypt_state BEGIN
+  DELETE FROM local_text_forward_draft WHERE source_chat_id = new.chat_id AND source_message_id = new.id;
+END;
+
 -- 稽核紀錄（不含祕密；訊息內容截斷）
 CREATE TABLE IF NOT EXISTS audit_log (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,

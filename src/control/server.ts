@@ -27,6 +27,7 @@ import type { McpStats } from "../mcp/server.ts";
 import { toCsv, SCAM_CSV_COLS, AI_CSV_COLS, type EventLog } from "../storage/event-log.ts";
 import type { TrustFeature, TrustState } from "../ai/policy.ts";
 import { Audit } from "../ai/audit.ts";
+import { ForwardDraftLimit, ForwardDraftUnavailable, TextForwardDrafts } from "../forward/drafts.ts";
 import { AuthFailureBudget, ControlReplayWindow, type AuthFailureReason } from "./security.ts";
 
 export interface LoginState {
@@ -206,6 +207,7 @@ export function cancelWarnings(ai: AiService, chatId: string, messageId: string,
 export async function startControlHttp(deps: ControlDeps, opts: { port?: number; token: string; /** Android：只接受 HMAC 簽章（UI 從不送 Bearer） */ hmacOnly?: boolean; authFailureRatePerMin?: number }): Promise<{ server: Server; url: string }> {
 	if (!opts.token || opts.token.length < 16) throw new Error("control token is required (>= 16 chars)");
 	const { store } = deps;
+	const textForwardDrafts = new TextForwardDrafts(store);
 	const controlAudit = deps.ai?.audit ?? new Audit(store);
 	const replay = new ControlReplayWindow();
 	const authFailures = new AuthFailureBudget({
@@ -762,6 +764,30 @@ export async function startControlHttp(deps: ControlDeps, opts: { port?: number;
 			return { template: need(deps.warner, "anti-scam").setTemplate(b.template == null ? null : String(b.template)) };
 		},
 
+		// Manual, local, plain-text review drafts. No approve/send counterpart.
+		"POST /control/text-forward-drafts/create": async (_u, req) => {
+			const b = await body(req);
+			if (Object.keys(b).length !== 3 || typeof b.source_chat_id !== "string"
+				|| typeof b.source_message_id !== "string" || typeof b.destination_chat_id !== "string") {
+				throw new HttpError(400, "expected only source_chat_id, source_message_id and destination_chat_id");
+			}
+			return textForwardDrafts.createManualSelection({
+				sourceChatId: b.source_chat_id,
+				sourceMessageId: b.source_message_id,
+				destinationChatId: b.destination_chat_id,
+			});
+		},
+		"POST /control/text-forward-drafts/review": async (_u, req) => {
+			const b = await body(req);
+			if (Object.keys(b).length !== 1 || typeof b.id !== "string") throw new HttpError(400, "expected only forward draft id");
+			return textForwardDrafts.review(b.id);
+		},
+		"POST /control/text-forward-drafts/discard": async (_u, req) => {
+			const b = await body(req);
+			if (Object.keys(b).length !== 1 || typeof b.id !== "string") throw new HttpError(400, "expected only forward draft id");
+			return { discarded: textForwardDrafts.discard(b.id) };
+		},
+
 		// ---- 社群貼文草稿 ----
 		"GET /control/social/drafts": () => need(deps.ai, "AI").socialDrafts(30),
 		"POST /control/social/draft": async (_u, req) => {
@@ -827,6 +853,8 @@ export async function startControlHttp(deps: ControlDeps, opts: { port?: number;
 			if (!res.headersSent) send(200, out);
 		} catch (e) {
 			if (e instanceof HttpError) return send(e.status, { error: e.message });
+			if (e instanceof ForwardDraftUnavailable) return send(403, { error: e.code });
+			if (e instanceof ForwardDraftLimit) return send(409, { error: e.code });
 			if (e instanceof ChatNotAllowedError) return send(403, { error: "chat_not_allowed", message: e.message });
 			if (e instanceof PermissionDeniedError) return send(409, { error: e.reason, message: e.message });
 			return send(500, { error: (e as Error).message });
