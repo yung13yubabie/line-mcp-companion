@@ -20,7 +20,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "dependencies": {
-    "@evex-dev/linejs": "^3.6.9",
+    "@evex-dev/linejs": "^3.6.12",
     "@evex-dev/linejs-types": "^3.6.9",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "qrcode-terminal": "^0.12.0",
